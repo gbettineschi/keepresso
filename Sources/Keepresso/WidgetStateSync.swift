@@ -11,44 +11,94 @@ import KeepressoCore
 final class WidgetStateSync {
     /// The App Group defaults shared with the widget extension, or `nil` when
     /// the group entitlement isn't available (unsigned dev builds).
-    private let defaults = WidgetBridge.groupDefaults()
+    private let defaults: UserDefaults?
+    private let now: () -> ContinuousClock.Instant
+    private let writeStatus: (StatusSnapshot) -> Void
     private struct Written: Equatable {
+        var lastTriggerModeRequestID: UUID?
+        var brewingStartedAt: Date?
+        var brewingMode: String?
+        var returnsToAutomatic: Bool?
+        var lastUserInputAt: Date?
         var state: SharedSessionState
+        var thermalState: String?
+        var thermalGuardActive: Bool?
+        var thermalBrewingPaused: Bool?
         var leaseIDs: [String]
         var leasesEnabled: Bool
         var lastWakeRequestId: String?
         var lastWakeRequestOutcome: String?
     }
     private var last: Written?
+    private var lastStatusWrite: ContinuousClock.Instant?
     private let appVersion =
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
 
+    init(
+        defaults: UserDefaults? = WidgetBridge.groupDefaults(),
+        now: @escaping () -> ContinuousClock.Instant = { .now },
+        writeStatus: @escaping (StatusSnapshot) -> Void = { StatusFile.write($0) }
+    ) {
+        self.defaults = defaults
+        self.now = now
+        self.writeStatus = writeStatus
+    }
+
     func write(
         _ state: SharedSessionState,
+        lastTriggerModeRequestID: UUID? = nil,
+        brewingStartedAt: Date? = nil,
+        brewingMode: String? = nil,
+        returnsToAutomatic: Bool? = nil,
+        lastUserInputAt: Date? = nil,
         leaseIDs: [String] = [],
         leasesEnabled: Bool = true,
+        thermalState: String? = nil,
+        thermalGuardActive: Bool? = nil,
+        thermalBrewingPaused: Bool? = nil,
         lastWakeRequestId: String? = nil,
         lastWakeRequestOutcome: String? = nil
     ) {
         let written = Written(
-            state: state, leaseIDs: leaseIDs, leasesEnabled: leasesEnabled,
+            lastTriggerModeRequestID: lastTriggerModeRequestID,
+            brewingStartedAt: brewingStartedAt,
+            brewingMode: brewingMode,
+            returnsToAutomatic: returnsToAutomatic,
+            lastUserInputAt: lastUserInputAt,
+            state: state,
+            thermalState: thermalState, thermalGuardActive: thermalGuardActive,
+            thermalBrewingPaused: thermalBrewingPaused,
+            leaseIDs: leaseIDs, leasesEnabled: leasesEnabled,
             lastWakeRequestId: lastWakeRequestId, lastWakeRequestOutcome: lastWakeRequestOutcome
         )
-        guard written != last else { return }
+        let instant = now()
+        let heartbeatDue = (thermalGuardActive == true || thermalBrewingPaused == true)
+            && lastStatusWrite.map { $0.duration(to: instant) >= .seconds(4) } == true
+        guard written != last || heartbeatDue else { return }
         let stateChanged = state != last?.state
         last = written
-        StatusFile.write(StatusSnapshot(
+        lastStatusWrite = instant
+        writeStatus(StatusSnapshot(
             isActive: state.isActive,
+            supportsTriggerModeControl: true,
+            lastTriggerModeRequestID: lastTriggerModeRequestID,
             endsAt: state.endsAt,
             triggersEnabled: state.triggersEnabled,
             triggersPaused: state.triggersPaused,
+            thermalState: thermalState,
+            thermalGuardActive: thermalGuardActive,
+            thermalBrewingPaused: thermalBrewingPaused,
             appVersion: appVersion,
             pid: ProcessInfo.processInfo.processIdentifier,
             writtenAt: Date(),
             leaseIDs: leaseIDs,
             leasesEnabled: leasesEnabled,
             lastWakeRequestId: lastWakeRequestId,
-            lastWakeRequestOutcome: lastWakeRequestOutcome
+            lastWakeRequestOutcome: lastWakeRequestOutcome,
+            brewingStartedAt: brewingStartedAt,
+            brewingMode: brewingMode,
+            returnsToAutomatic: returnsToAutomatic,
+            lastUserInputAt: lastUserInputAt
         ))
         // Widgets don't render leases: skip the reload when only the lease
         // side of the snapshot moved.

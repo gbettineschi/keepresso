@@ -947,3 +947,5 @@
 "Password, approval, and setup problems always notify, since they explain something Keepresso needs from you." = "密码、批准和设置方面的问题始终会发出通知，因为它们说明了 Keepresso 需要你做的事。";
 "Notifications are turned off for Keepresso in System Settings." = "在“系统设置”中，Keepresso 的通知已关闭。";
 "Banner style, sounds, and Focus are managed in System Settings." = "横幅样式、声音和“专注模式”在“系统设置”中管理。";
+"Return to Automatic when timer ends" = "计时器到期时返回自动模式";
+"Choose %@ under Automation in Preferences to use this switch." = "要使用此开关，请在偏好设置的“自动化”中选择“%@”。";

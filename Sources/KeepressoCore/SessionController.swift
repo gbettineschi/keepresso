@@ -31,6 +31,7 @@ public final class SessionController {
 
     /// When the active session began, or `nil` while idle.
     public private(set) var startedAt: Date?
+    @ObservationIgnored public private(set) var lastUserInputAt: Date?
 
     /// When set, live triggers own activation: every ``reconcile(now:systemIdleSeconds:)``
     /// turns the session on or off to match the gate, and manual ``toggle()`` /
@@ -58,6 +59,16 @@ public final class SessionController {
     /// that must choose between stopping a session and handing it over (the
     /// app's trigger pause, the menu's explicit lease stop).
     public var isLeaseHeld: Bool { leaseHeld }
+
+    public enum BrewingMode: String, Sendable {
+        case manual, automatic, lease
+    }
+
+    public var brewingMode: BrewingMode? {
+        guard isActive else { return nil }
+        if leaseHeld { return .lease }
+        return triggerGate == nil ? .manual : .automatic
+    }
 
     private var lastLeaseDemandAt: Date?
 
@@ -93,6 +104,7 @@ public final class SessionController {
     /// restart cancels the pending action. Never runs on battery or thermal
     /// pauses (those manage sleep themselves).
     public var endAction: SessionEndAction = .none
+    @ObservationIgnored public var onManualTimerExpired: (() -> Void)?
 
     /// Seconds to wait after a natural session end before performing
     /// ``endAction``. A restart (manual, trigger, or command) within this
@@ -219,15 +231,35 @@ public final class SessionController {
     /// thermal latch is cleared at once (and again on the next reconcile).
     public var pauseWhenHot = false {
         didSet {
-            if !pauseWhenHot { pausedByThermal = false }
+            if !pauseWhenHot { pausedByConfiguredThermal = false }
         }
     }
 
-    /// True once the thermal guard force-stopped the session, so reactivation
-    /// waits for the guard's all-clear (dwell and hysteresis live there, not
-    /// here). Public for the same reason as ``pausedByBattery``: the UI must
-    /// be able to say the Mac is deliberately being allowed to cool.
-    public private(set) var pausedByThermal = false
+    /// The optional guard and mandatory Critical cutoff recover independently.
+    public var pausedByThermal: Bool { pausedByConfiguredThermal || pausedByCriticalThermal }
+    private var pausedByConfiguredThermal = false
+
+    /// Public system pressure, independent of the optional closed-lid guard.
+    @ObservationIgnored public var systemThermalPressure: (() -> ThermalPressureLevel?)?
+    public private(set) var pausedByCriticalThermal = false
+
+    private func updateCriticalThermalPause(at instant: Date) {
+        switch systemThermalPressure?() {
+        case .critical:
+            guard !pausedByCriticalThermal else { return }
+            pausedByCriticalThermal = true
+            stopForThermalPause()
+        case .nominal, .fair:
+            guard pausedByCriticalThermal else { return }
+            pausedByCriticalThermal = false
+            if let paused = safetyPausedManual, let startedAt = paused.startedAt,
+               let duration = paused.mode.duration, instant.timeIntervalSince(startedAt) >= duration {
+                safetyPausedManual = nil
+            }
+        case .serious, nil:
+            break
+        }
+    }
 
     /// The thermal twin of ``batteryRefusedStarts``.
     public private(set) var thermalRefusedStarts = 0
@@ -292,6 +324,7 @@ public final class SessionController {
         options: SleepPreventionOptions? = nil,
         cause: SessionCause = .manual
     ) {
+        updateCriticalThermalPause(at: now())
         if pausedByBattery {
             batteryRefusedStarts += 1
             log.record(
@@ -321,6 +354,7 @@ public final class SessionController {
         if let options { self.options = options }
         self.mode = mode
         self.startedAt = now()
+        lastUserInputAt = nil
         self.isActive = true
         remindersFired = 0
         lastActivityPokeAt = nil
@@ -384,6 +418,7 @@ public final class SessionController {
         }
         isActive = false
         startedAt = nil
+        lastUserInputAt = nil
         leaseHeld = false
         remindersFired = 0
         endingSoonFired = false
@@ -402,6 +437,21 @@ public final class SessionController {
         case .safetyPause:
             performEndEffects(notice: notice, notify: notify, scheduleAction: false)
         }
+    }
+
+    private func stopForThermalPause() {
+        cancelPendingEndAction()
+        guard isActive else { return }
+        safetyStop(
+            reason: L("Paused, the Mac is running hot"),
+            effects: .safetyPause(kind: .thermalPaused),
+            notice: (
+                title: L("Paused on high temperature"),
+                body: L("Keepresso stopped the keep-awake session so the Mac can cool down. It resumes when temperatures recover.")
+            ),
+            notify: notifyOnThermalPause,
+            resumeReason: L("Resumed, temperature recovered")
+        )
     }
 
     private func safetyStop(
@@ -582,9 +632,11 @@ public final class SessionController {
         battery: BatteryReading = .unknown,
         thermal: ThermalReading = .unknown,
         display: DisplayReading = .unknown,
-        gameFrontmost: Bool = false
+        gameFrontmost: Bool = false,
+        statusIdleReader: (() -> TimeInterval?)? = nil
     ) {
         let instant = now ?? self.now()
+        updateCriticalThermalPause(at: instant)
 
         // Latch real display verdicts; fold `.unknown` onto the last known so
         // a nil `AppleClamshellState` or a start()/command reconcile without a
@@ -645,40 +697,50 @@ public final class SessionController {
         }
 
         if !pauseWhenHot {
-            pausedByThermal = false
+            pausedByConfiguredThermal = false
         } else {
             switch thermal {
             case .hot:
-                if !pausedByThermal {
-                    pausedByThermal = true
-                    cancelPendingEndAction()
-                    if isActive {
-                        safetyStop(
-                            reason: L("Paused, the Mac is running hot"),
-                            effects: .safetyPause(kind: .thermalPaused),
-                            notice: (
-                                title: L("Paused on high temperature"),
-                                body: L("Keepresso stopped the keep-awake session so the Mac can cool down. It resumes when temperatures recover.")
-                            ),
-                            notify: notifyOnThermalPause,
-                            resumeReason: L("Resumed, temperature recovered")
-                        )
-                    }
+                if !pausedByConfiguredThermal {
+                    pausedByConfiguredThermal = true
+                    stopForThermalPause()
                 }
-                triggerGate?.tick()
-                return
             case .clear:
-                pausedByThermal = false
+                pausedByConfiguredThermal = false
             case .unknown:
-                if pausedByThermal {
-                    triggerGate?.tick()
-                    return
-                }
+                break
             }
         }
+        if pausedByThermal {
+            triggerGate?.tick()
+            return
+        }
 
+        var resumedManualAfterSafetyPause = false
         if triggerGate == nil, !isActive, !leaseDemand, let paused = safetyPausedManual {
+            resumedManualAfterSafetyPause = true
             resumeSafetyPausedSession(paused, at: instant)
+        }
+
+        if triggerGate == nil, isActive, !leaseHeld, let total = mode.duration, let startedAt,
+           instant.timeIntervalSince(startedAt) >= total {
+            let overdue = instant.timeIntervalSince(startedAt) - total
+            let fireAction = !resumedManualAfterSafetyPause && overdue <= Self.endActionStaleGrace
+            stop(
+                reason: L("Timed session ended"),
+                effects: fireAction
+                    ? .natural(kind: .sessionEnded)
+                    : .safetyPause(kind: .sessionEnded)
+            )
+            // A timer noticed after ordinary sleep can restore Automatic on
+            // the next tick, without waking the Mac or replaying an end action.
+            if !resumedManualAfterSafetyPause, endAction == .none {
+                onManualTimerExpired?()
+            }
+            if triggerGate == nil, !leaseDemand {
+                flushPendingEndAction(at: instant)
+                return
+            }
         }
 
         if let triggerGate {
@@ -705,22 +767,6 @@ public final class SessionController {
                     setActive(false, at: instant)
                 }
             }
-        } else if isActive, !leaseHeld, let total = mode.duration, let startedAt,
-                  instant.timeIntervalSince(startedAt) >= total {
-            let overdue = instant.timeIntervalSince(startedAt) - total
-            let fireAction = overdue <= Self.endActionStaleGrace
-            stop(
-                reason: L("Timed session ended"),
-                effects: fireAction
-                    ? .natural(kind: .sessionEnded)
-                    : .safetyPause(kind: .sessionEnded)
-            )
-            if leaseDemand {
-                beginLeaseSession(at: instant)
-            } else {
-                flushPendingEndAction(at: instant)
-                return
-            }
         } else if !isActive, leaseDemand {
             beginLeaseSession(at: instant)
         } else if isActive, leaseHeld, !leaseDemand {
@@ -733,6 +779,10 @@ public final class SessionController {
         }
 
         let userIdle = pokeAdjustedIdle(systemIdleSeconds, at: instant)
+        if isActive, let statusIdleReader {
+            let idle = userIdle ?? pokeAdjustedIdle(statusIdleReader(), at: instant)
+            updateLastUserInput(at: instant, idle: idle)
+        }
         let ownPokeReset = systemIdleSeconds.map { idleResetIsOwnPoke($0, at: instant) } ?? false
         let desired = desiredAssertions(systemIdleSeconds: userIdle, display: effectiveDisplay)
         assertions.apply(
@@ -947,6 +997,19 @@ public final class SessionController {
     /// A reading clearly below that is real input and passes through. Used
     /// for the poke, dimming, and the screen saver allowance alike, so a
     /// poke never brightens a dimmed panel either.
+    private func updateLastUserInput(at instant: Date, idle: TimeInterval?) {
+        guard let idle, idle.isFinite, idle >= 0 else {
+            lastUserInputAt = nil
+            return
+        }
+        let estimate = instant.addingTimeInterval(-idle)
+        if let previous = lastUserInputAt {
+            if abs(estimate.timeIntervalSince(previous)) < 1 { return }
+            if idle < 2, (0..<10).contains(instant.timeIntervalSince(previous)) { return }
+        }
+        lastUserInputAt = estimate
+    }
+
     private func pokeAdjustedIdle(_ raw: TimeInterval?, at instant: Date) -> TimeInterval? {
         guard let raw else { return nil }
         guard idleResetIsOwnPoke(raw, at: instant), let last = lastActivityPokeAt else { return raw }

@@ -947,3 +947,5 @@
 "Password, approval, and setup problems always notify, since they explain something Keepresso needs from you." = "О проблемах с паролем, подтверждением и настройкой Keepresso сообщает всегда, потому что они объясняют, что ему от вас нужно.";
 "Notifications are turned off for Keepresso in System Settings." = "Уведомления Keepresso выключены в Системных настройках.";
 "Banner style, sounds, and Focus are managed in System Settings." = "Стиль баннеров, звуки и фокусирование настраиваются в Системных настройках.";
+"Return to Automatic when timer ends" = "Возвращаться в автоматический режим по истечении таймера";
+"Choose %@ under Automation in Preferences to use this switch." = "Чтобы использовать этот переключатель, выберите «%@» в разделе «Автоматизация» настроек.";

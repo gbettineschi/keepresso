@@ -10,10 +10,16 @@ import Foundation
 /// behind by a crash.
 public struct StatusSnapshot: Codable, Equatable, Sendable {
     public var isActive: Bool
+    public var supportsTriggerModeControl: Bool?
+    public var lastTriggerModeRequestID: UUID?
     /// When a timed session ends, or `nil` for indefinite/trigger-held ones.
     public var endsAt: Date?
     public var triggersEnabled: Bool
     public var triggersPaused: Bool
+    /// Public macOS pressure, or "unknown" when unavailable.
+    public var thermalState: String?
+    public var thermalGuardActive: Bool?
+    public var thermalBrewingPaused: Bool?
     /// The writing app's marketing version, for support and mismatch checks.
     public var appVersion: String?
     /// The writing app's process id.
@@ -30,24 +36,42 @@ public struct StatusSnapshot: Codable, Equatable, Sendable {
     /// the acknowledgment channel for `keepresso wake set` / `clear`.
     public var lastWakeRequestId: String?
     public var lastWakeRequestOutcome: String?
+    public var brewingStartedAt: Date?
+    public var brewingMode: String?
+    public var returnsToAutomatic: Bool?
+    public var lastUserInputAt: Date?
 
     public init(
         isActive: Bool,
+        supportsTriggerModeControl: Bool? = nil,
+        lastTriggerModeRequestID: UUID? = nil,
         endsAt: Date? = nil,
         triggersEnabled: Bool = false,
         triggersPaused: Bool = false,
+        thermalState: String? = nil,
+        thermalGuardActive: Bool? = nil,
+        thermalBrewingPaused: Bool? = nil,
         appVersion: String? = nil,
         pid: Int32,
         writtenAt: Date,
         leaseIDs: [String]? = nil,
         leasesEnabled: Bool? = nil,
         lastWakeRequestId: String? = nil,
-        lastWakeRequestOutcome: String? = nil
+        lastWakeRequestOutcome: String? = nil,
+        brewingStartedAt: Date? = nil,
+        brewingMode: String? = nil,
+        returnsToAutomatic: Bool? = nil,
+        lastUserInputAt: Date? = nil
     ) {
         self.isActive = isActive
+        self.supportsTriggerModeControl = supportsTriggerModeControl
+        self.lastTriggerModeRequestID = lastTriggerModeRequestID
         self.endsAt = endsAt
         self.triggersEnabled = triggersEnabled
         self.triggersPaused = triggersPaused
+        self.thermalState = thermalState
+        self.thermalGuardActive = thermalGuardActive
+        self.thermalBrewingPaused = thermalBrewingPaused
         self.appVersion = appVersion
         self.pid = pid
         self.writtenAt = writtenAt
@@ -55,6 +79,10 @@ public struct StatusSnapshot: Codable, Equatable, Sendable {
         self.leasesEnabled = leasesEnabled
         self.lastWakeRequestId = lastWakeRequestId
         self.lastWakeRequestOutcome = lastWakeRequestOutcome
+        self.brewingStartedAt = brewingStartedAt
+        self.brewingMode = brewingMode
+        self.returnsToAutomatic = returnsToAutomatic
+        self.lastUserInputAt = lastUserInputAt
     }
 }
 

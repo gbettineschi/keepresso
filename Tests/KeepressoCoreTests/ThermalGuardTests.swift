@@ -2,6 +2,34 @@ import Testing
 import Foundation
 @testable import KeepressoCore
 
+@Test func legacySensorGuardUsesPublicPressureWithoutChangingDwellOrActions() {
+    let legacy = ThermalSafetyConfig(
+        mode: .sensors(ids: ["Tp09"], celsius: 98), sustainSeconds: 60,
+        fanBoostPercent: 80, stopBrewing: false
+    )
+    #expect(legacy.usingSystemPressure == ThermalSafetyConfig(
+        mode: .pressure(atOrAbove: .serious), sustainSeconds: 60,
+        fanBoostPercent: 80, stopBrewing: false
+    ))
+    let pressure = ThermalSafetyConfig(mode: .pressure(atOrAbove: .fair))
+    #expect(pressure.usingSystemPressure == pressure)
+}
+
+@MainActor
+@Test func disabledGuardStillReportsPublicPressureWithoutEscalating() {
+    final class Pressure: ThermalPressureReading {
+        var current: ThermalPressureLevel? = .critical
+    }
+    let pressure = Pressure()
+    let controller = ThermalGuardController(pressure: pressure)
+    #expect(controller.tick(armed: true).isEmpty)
+    #expect(controller.currentLevel == .critical)
+    pressure.current = nil
+    #expect(controller.tick(armed: true).isEmpty)
+    #expect(controller.currentLevel == nil)
+    #expect(controller.state.stage == .clear)
+}
+
 private func run(
     _ samples: [ThermalSample?],
     config: ThermalSafetyConfig,

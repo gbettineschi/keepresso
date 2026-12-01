@@ -2,6 +2,128 @@ import Testing
 import Foundation
 @testable import KeepressoCore
 
+@MainActor
+@Test(arguments: [SessionController.DisplayReading.usable, .lidShutNoExternal, .lidShutWithExternal])
+func criticalPressureStopsBrewingRegardlessOfDisplay(display: SessionController.DisplayReading) {
+    let (controller, assertions, clock) = makeController()
+    var pressure: ThermalPressureLevel? = .nominal
+    controller.systemThermalPressure = { pressure }
+    controller.start(mode: .timed(duration: 60))
+    clock.advance(10)
+
+    pressure = .critical
+    controller.reconcile(display: display)
+    #expect(controller.pausedByCriticalThermal)
+    #expect(!controller.isActive)
+    #expect(assertions.held.isEmpty)
+
+    for reading: ThermalPressureLevel? in [.serious, nil] {
+        pressure = reading
+        controller.pauseWhenHot = false
+        controller.start()
+        controller.reconcile(display: display)
+        #expect(controller.pausedByThermal)
+        #expect(!controller.isActive)
+        #expect(assertions.held.isEmpty)
+    }
+
+    pressure = .fair
+    controller.reconcile(display: display)
+    #expect(!controller.pausedByThermal)
+    #expect(controller.isActive)
+    #expect(controller.remaining == 50)
+}
+
+@MainActor
+@Test(arguments: [true, false])
+func criticalPressureBlocksTriggerAndLeaseDemand(lease: Bool) {
+    let (controller, assertions, _) = makeController()
+    var pressure: ThermalPressureLevel? = .critical
+    controller.systemThermalPressure = { pressure }
+    if lease {
+        let provider = FakeLeaseProvider()
+        provider.summaries = [leaseSummary()]
+        controller.leases = provider
+    } else {
+        controller.triggerGate = StubGate(true)
+    }
+    controller.start()
+    controller.reconcile()
+    #expect(!controller.isActive)
+    #expect(assertions.held.isEmpty)
+
+    pressure = .nominal
+    controller.reconcile()
+    #expect(controller.isActive)
+    #expect(assertions.held.contains(.system))
+}
+
+@MainActor
+@Test(arguments: [true, false])
+func criticalPressureDoesNotResumeACancelledOrExpiredTimer(cancelled: Bool) {
+    let clock = Clock()
+    let endActor = RecordingEndActor()
+    let controller = SessionController(assertions: FakeAssertions(), endActor: endActor, now: { clock.now })
+    var pressure: ThermalPressureLevel? = .nominal
+    controller.systemThermalPressure = { pressure }
+    controller.endAction = .sleepMac
+    controller.start(mode: .timed(duration: 60))
+    clock.advance(59)
+    pressure = .critical
+    controller.reconcile()
+    if cancelled { controller.stop() } else { clock.advance(2) }
+    pressure = .nominal
+    controller.reconcile()
+    #expect(!controller.isActive)
+    clock.advance(SessionController.endActionDebounce)
+    controller.reconcile()
+    #expect(endActor.performed.isEmpty)
+}
+
+@MainActor
+@Test func criticalPressureAndConfiguredGuardRecoverIndependently() {
+    let (controller, assertions, _) = makeController()
+    var pressure: ThermalPressureLevel? = .nominal
+    controller.systemThermalPressure = { pressure }
+    controller.pauseWhenHot = true
+    controller.start()
+    controller.reconcile(thermal: .hot)
+    pressure = .critical
+    controller.reconcile(thermal: .hot)
+    pressure = .fair
+    controller.reconcile(thermal: .hot)
+    #expect(!controller.pausedByCriticalThermal)
+    #expect(controller.pausedByThermal)
+    #expect(!controller.isActive)
+
+    pressure = .critical
+    controller.reconcile(thermal: .clear)
+    controller.pauseWhenHot = false
+    #expect(controller.pausedByThermal)
+    #expect(assertions.held.isEmpty)
+    pressure = .fair
+    controller.reconcile()
+    #expect(!controller.pausedByThermal)
+    #expect(controller.isActive)
+}
+
+@MainActor
+@Test func criticalPressureLatchesDuringBatteryPause() {
+    let (controller, assertions, _) = makeController()
+    var pressure: ThermalPressureLevel? = .nominal
+    controller.systemThermalPressure = { pressure }
+    controller.pauseBelowBatteryPercent = 20
+    controller.start()
+    controller.reconcile(battery: .discharging(10))
+    pressure = .critical
+    controller.reconcile(battery: .discharging(10))
+    pressure = .serious
+    controller.reconcile(battery: .onAC)
+    #expect(controller.pausedByCriticalThermal)
+    #expect(!controller.isActive)
+    #expect(assertions.held.isEmpty)
+}
+
 private final class FakeAssertions: PowerAsserting {
     private(set) var held: Set<PowerAssertionKind> = []
     var refuse: Set<PowerAssertionKind> = []
@@ -44,6 +166,53 @@ private final class FakeBrightness: BrightnessControlling {
         keyboardLevel = newLevel
         setKeyboardLevels.append(newLevel)
     }
+}
+
+@MainActor
+@Test func userInputStatusIgnoresKeepressoPokesAndOmitsInvalidReadings() {
+    let clock = Clock()
+    let activity = FakeActivity()
+    let controller = SessionController(assertions: FakeAssertions(), activity: activity, now: { clock.now })
+    controller.start(options: SleepPreventionOptions(preventSystemSleep: true, simulateUserActivity: true))
+    let sessionStart = clock.now
+    #expect(activity.pokeCount == 1)
+    clock.advance(20)
+    controller.reconcile(systemIdleSeconds: 20, statusIdleReader: { nil })
+    #expect(controller.lastUserInputAt == sessionStart)
+
+    clock.advance(2)
+    controller.reconcile(systemIdleSeconds: 22, statusIdleReader: { nil })
+    #expect(controller.lastUserInputAt == sessionStart)
+
+    clock.advance(5)
+    controller.reconcile(systemIdleSeconds: 0, statusIdleReader: { nil })
+    #expect(controller.lastUserInputAt == clock.now)
+
+    controller.reconcile(statusIdleReader: { .infinity })
+    #expect(controller.lastUserInputAt == nil)
+}
+
+@MainActor
+@Test func userInputStatusDoesNotChangeActivitySimulationPolicy() {
+    let clock = Clock()
+    let activity = FakeActivity()
+    let controller = SessionController(assertions: FakeAssertions(), activity: activity, now: { clock.now })
+    controller.reconcile(statusIdleReader: {
+        Issue.record("Status idle reader ran while no session was active")
+        return 0
+    })
+    controller.start(options: SleepPreventionOptions(
+        preventSystemSleep: true, simulateUserActivity: true, activityPokeIdleMinutes: 1
+    ))
+    clock.advance(120)
+    controller.reconcile(statusIdleReader: { 120 })
+    let estimate = controller.lastUserInputAt
+    #expect(estimate != nil)
+    controller.reconcile(statusIdleReader: { 119.8 })
+    #expect(controller.lastUserInputAt == estimate)
+    #expect(activity.pokeCount == 0)
+    controller.stop()
+    #expect(controller.lastUserInputAt == nil)
 }
 
 @MainActor
@@ -1091,6 +1260,116 @@ private final class StubGate: TriggerEvaluating {
 }
 
 @MainActor
+@Test(arguments: [true, false])
+func manualTimerHandsOffToExistingTriggersAtExpiry(isSatisfied: Bool) {
+    let (controller, assertions, clock) = makeController()
+    let gate = StubGate(isSatisfied)
+    controller.onManualTimerExpired = { [weak controller] in controller?.triggerGate = gate }
+    controller.start(mode: .timed(duration: 60))
+
+    clock.advance(59)
+    controller.reconcile()
+    #expect(controller.triggerGate == nil)
+    #expect(controller.isActive)
+
+    clock.advance(1)
+    controller.reconcile()
+    #expect(controller.triggerGate === gate)
+    #expect(controller.isActive == isSatisfied)
+    #expect(controller.remaining == nil)
+    #expect(assertions.held == (isSatisfied ? [.system] : []))
+    #expect(gate.ticks == 1)
+}
+
+@MainActor
+@Test(arguments: [SessionEndAction.sleepDisplay, .lockScreen, .startScreensaver, .sleepMac])
+func manualTimerKeepsTheConfiguredEndActionInsteadOfHandingOff(action: SessionEndAction) {
+    let clock = Clock()
+    let actor = RecordingEndActor()
+    let controller = SessionController(assertions: FakeAssertions(), endActor: actor, now: { clock.now })
+    let gate = StubGate(true)
+    controller.onManualTimerExpired = { [weak controller] in controller?.triggerGate = gate }
+    controller.endAction = action
+    controller.start(mode: .timed(duration: 60))
+
+    clock.advance(60)
+    controller.reconcile()
+    #expect(controller.triggerGate == nil)
+    #expect(!controller.isActive)
+
+    clock.advance(SessionController.endActionDebounce)
+    controller.reconcile()
+    #expect(actor.performed == [action])
+}
+
+@MainActor
+@Test(arguments: [SessionCause.manual, .command])
+func manuallyStoppingTheTimerDoesNotHandOff(cause: SessionCause) {
+    let (controller, _, clock) = makeController()
+    let gate = StubGate(true)
+    controller.onManualTimerExpired = { [weak controller] in controller?.triggerGate = gate }
+    controller.start(mode: .timed(duration: 60))
+
+    controller.stop(cause: cause)
+    clock.advance(60)
+    controller.reconcile()
+    #expect(controller.triggerGate == nil)
+    #expect(!controller.isActive)
+}
+
+@MainActor
+@Test(arguments: [true, false])
+func timerThatExpiresDuringASafetyPauseDoesNotHandOff(onBattery: Bool) {
+    let (controller, _, clock) = makeController()
+    let gate = StubGate(true)
+    controller.onManualTimerExpired = { [weak controller] in controller?.triggerGate = gate }
+    controller.pauseBelowBatteryPercent = 20
+    controller.pauseWhenHot = true
+    controller.start(mode: .timed(duration: 60))
+
+    clock.advance(59)
+    if onBattery {
+        controller.reconcile(battery: .discharging(10))
+    } else {
+        controller.reconcile(thermal: .hot)
+    }
+    #expect(!controller.isActive)
+    #expect(controller.triggerGate == nil)
+
+    clock.advance(2)
+    controller.reconcile(battery: .onAC, thermal: .clear)
+    #expect(controller.triggerGate == nil)
+    #expect(!controller.isActive)
+}
+
+@MainActor
+@Test(arguments: [true, false])
+func timerThatExpiresDuringASafetyPauseSkipsTheEndAction(onBattery: Bool) {
+    let clock = Clock()
+    let endActor = RecordingEndActor()
+    let controller = SessionController(assertions: FakeAssertions(), endActor: endActor, now: { clock.now })
+    controller.endAction = .sleepMac
+    controller.pauseBelowBatteryPercent = 20
+    controller.pauseWhenHot = true
+    controller.start(mode: .timed(duration: 60))
+
+    clock.advance(59)
+    if onBattery {
+        controller.reconcile(battery: .discharging(10))
+    } else {
+        controller.reconcile(thermal: .hot)
+    }
+    #expect(!controller.isActive)
+
+    clock.advance(2)
+    controller.reconcile(battery: .onAC, thermal: .clear)
+    #expect(!controller.isActive)
+    clock.advance(SessionController.endActionDebounce + 1)
+    controller.reconcile(battery: .onAC, thermal: .clear)
+    #expect(endActor.performed.isEmpty)
+}
+
+@MainActor
 @Test func triggerGateDrivesActivationOnReconcile() {
     let (controller, fake, _) = makeController()
     let gate = StubGate(false)
@@ -2003,4 +2282,61 @@ private func leaseSummary(
     controller.reconcile()
     #expect(controller.isActive == false)
     #expect(controller.log.events.last?.kind == .leaseReleased)
+}
+
+@MainActor
+@Test(arguments: [true, false])
+func lateManualTimerReturnsToAutomaticWithoutReplayingAnEndAction(matching: Bool) {
+    let (controller, assertions, clock) = makeController()
+    let gate = StubGate(matching)
+    var handoffs = 0
+    controller.onManualTimerExpired = { [weak controller] in
+        handoffs += 1
+        controller?.triggerGate = gate
+    }
+    controller.start(mode: .timed(duration: 60))
+    clock.advance(600)
+    controller.reconcile()
+    #expect(handoffs == 1)
+    #expect(controller.triggerGate === gate)
+    #expect(controller.isActive == matching)
+    #expect(assertions.held == (matching ? [.system] : []))
+}
+
+@MainActor
+@Test func brewOwnershipFollowsManualTriggersAndLeases() {
+    let (controller, _, _) = makeController()
+    #expect(controller.brewingMode == nil)
+    controller.start()
+    #expect(controller.brewingMode == .manual)
+    let gate = StubGate(true)
+    controller.triggerGate = gate
+    controller.reconcile()
+    #expect(controller.brewingMode == .automatic)
+    let provider = FakeLeaseProvider()
+    provider.summaries = [leaseSummary()]
+    controller.leases = provider
+    gate.satisfied = false
+    controller.reconcile()
+    #expect(controller.brewingMode == .lease)
+    controller.stop()
+    #expect(controller.brewingMode == nil)
+}
+
+@MainActor
+@Test func criticalPausePreventsExpiredTimerAutomaticHandoff() {
+    let (controller, _, clock) = makeController()
+    var pressure: ThermalPressureLevel? = .nominal
+    controller.systemThermalPressure = { pressure }
+    var handoffs = 0
+    controller.onManualTimerExpired = { handoffs += 1 }
+    controller.start(mode: .timed(duration: 60))
+    clock.advance(59)
+    pressure = .critical
+    controller.reconcile()
+    clock.advance(120)
+    pressure = .nominal
+    controller.reconcile()
+    #expect(handoffs == 0)
+    #expect(!controller.isActive)
 }

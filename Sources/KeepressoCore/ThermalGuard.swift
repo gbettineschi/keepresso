@@ -55,6 +55,14 @@ public struct ThermalSafetyConfig: Codable, Equatable, Sendable {
         )
     }
 
+    /// Interpret legacy sensor preferences on the public macOS pressure scale.
+    public var usingSystemPressure: Self {
+        guard case .sensors = mode else { return self }
+        var config = self
+        config.mode = .pressure(atOrAbove: .serious)
+        return config
+    }
+
     public static let defaultSustainSeconds: TimeInterval = 30
     public static let sustainRange: ClosedRange<TimeInterval> = 5...600
     public static let celsiusRange: ClosedRange<Double> = 60...110
@@ -277,8 +285,8 @@ public final class ThermalGuardController {
         sensors.readCelsius(ids: ids) ?? [:]
     }
 
-    /// One 1 Hz step. Cheap when off (a nil check); pressure mode reads a
-    /// push-updated value, sensor mode reads through the backend's TTL cache.
+    /// One 1 Hz step. Pressure stays available for live status while off;
+    /// sensor mode reads through the backend's TTL cache.
     /// Pending releases flush even while off, so disabling the feature
     /// mid-emergency restores fans and the session on the very next tick.
     ///
@@ -290,6 +298,7 @@ public final class ThermalGuardController {
         var effects = pendingReleases
         pendingReleases = []
         defer { updateStoppedFans = false }
+        currentLevel = pressure.current
         guard let config else { return effects }
         let sample = sample(for: config.mode)
         guard armed || (stillLidClosed && state.stage == .stopped) else {
@@ -322,7 +331,6 @@ public final class ThermalGuardController {
     private func sample(for mode: ThermalSafetyConfig.Mode) -> ThermalSample? {
         switch mode {
         case .pressure:
-            currentLevel = pressure.current
             lastSampleFailed = currentLevel == nil
             return currentLevel.map { .pressure($0) }
         case .sensors(let ids, _):

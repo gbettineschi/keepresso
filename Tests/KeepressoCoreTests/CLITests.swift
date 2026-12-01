@@ -2,6 +2,25 @@ import Testing
 import Foundation
 @testable import KeepressoCore
 
+@Test func thermalStatusFieldsSurviveAStatusFileRoundTrip() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("status.json")
+    let input = """
+    {"isActive":false,"triggersEnabled":false,"triggersPaused":false,"pid":1,
+     "writtenAt":"2026-12-01T12:00:00Z","thermalState":"serious",
+     "thermalGuardActive":true,"thermalBrewingPaused":true}
+    """
+    try Data(input.utf8).write(to: url)
+    let snapshot = try #require(StatusFile.read(from: url))
+    StatusFile.write(snapshot, to: url)
+    let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    #expect(json["thermalState"] as? String == "serious")
+    #expect(json["thermalGuardActive"] as? Bool == true)
+    #expect(json["thermalBrewingPaused"] as? Bool == true)
+}
+
 
 @Test func bareInvocationShowsHelp() throws {
     #expect(try CLIRequest.parse([]) == .help)

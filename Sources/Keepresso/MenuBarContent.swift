@@ -192,6 +192,7 @@ struct MenuBarContent: View {
         let triggerControlled = model.triggersEnabled && !model.triggersPaused
         return Set(MenuItem.allCases.filter { item in
             switch item {
+            case .returnToAutomatic: return model.triggersEnabled && model.triggersPaused
             case .manualToggle, .duration:
                 return !layout.adaptiveSessionControls || !triggerControlled
             case .manualOverride:
@@ -307,7 +308,11 @@ struct MenuBarContent: View {
     }
 
     @ViewBuilder
-    private func advancedGroup(_ group: MenuLayoutGroup, layout: MenuLayout, combinesCaption: Bool) -> some View {
+    private func advancedGroup(
+        _ group: MenuLayoutGroup,
+        layout: MenuLayout,
+        combinesCaption: Bool
+    ) -> some View {
         let collapsed = (preview != nil ? (previewCollapsedSections ?? layout.collapsedSections) : layout.collapsedSections)
             .contains(group.section)
         VStack(alignment: .leading, spacing: group.section == .manualSession ? layout.density.spacing - 2 : layout.density.spacing) {
@@ -341,9 +346,11 @@ struct MenuBarContent: View {
                 ForEach(group.items.contains(.triggerAction)
                     ? [.triggerAction] + group.items.filter { $0 != .triggerAction }
                     : group.items) { item in
-                    advancedItem(item, layout: layout, combinesCaption: combinesCaption)
-                        .modifier(CustomMenuControlStyle(item: item, style: layout.controlStyle))
-                        .disabled(preview != nil).allowsHitTesting(preview == nil)
+                    Group {
+                        advancedItem(item, layout: layout, combinesCaption: combinesCaption)
+                            .modifier(CustomMenuControlStyle(item: item, style: layout.controlStyle))
+                    }
+                    .disabled(preview != nil).allowsHitTesting(preview == nil)
                 }
             }
         }
@@ -370,6 +377,7 @@ struct MenuBarContent: View {
         case .manualToggle:
             switchRow("Keep awake", isOn: Binding(get: { session.isActive }, set: { _ in model.toggleManual() }))
         case .duration: advancedDurationControl(item, alwaysStart: false)
+        case .returnToAutomatic: manualTimerReturnControl
         case .manualOverride: advancedDurationControl(item, alwaysStart: true)
         case .quickStop:
             VStack(alignment: .leading, spacing: 6) {
@@ -598,6 +606,26 @@ struct MenuBarContent: View {
     }
 
     @ViewBuilder
+    private var manualTimerReturnControl: some View {
+        if model.triggersEnabled && model.triggersPaused {
+            let canReturn = model.endAction == .none
+            VStack(alignment: .leading, spacing: 4) {
+                switchRow("Return to Automatic when timer ends", isOn: Binding(
+                    get: { model.endAction == .none && model.automaticAfterManualTimer },
+                    set: { model.automaticAfterManualTimer = $0 }
+                ))
+                .disabled(!canReturn)
+                if !canReturn {
+                    Text(L("Choose %@ under Automation in Preferences to use this switch.", SessionEndAction.none.label))
+                        .font(type.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
     private var standardMenuSections: some View {
         Divider()
 
@@ -611,6 +639,8 @@ struct MenuBarContent: View {
             triggerSummary
                 .transition(.opacity)
         } else {
+            manualTimerReturnControl
+
             switchRow("Keep awake", isOn: Binding(
                 get: { session.isActive },
                 set: { _ in model.toggleManual() }
@@ -1231,18 +1261,17 @@ struct MenuBarContent: View {
     }
 
 
-    private enum ControlMode: Hashable { case automatic, manual }
-
     private var modeSwitch: some View {
-        Picker("Keep awake mode", selection: Binding(
-            get: { model.triggersPaused ? ControlMode.manual : .automatic },
-            set: { $0 == .manual ? model.pauseTriggers() : model.resumeTriggers() }
-        )) {
-            Text("Automatic").tag(ControlMode.automatic)
-            Text("Manual").tag(ControlMode.manual)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+        KeepAwakeModePicker(
+            manual: Binding(
+                get: { model.triggersPaused },
+                set: { $0 ? model.pauseTriggers() : model.resumeTriggers() }
+            ),
+            title: L("Keep awake mode"),
+            automaticTitle: L("Automatic"),
+            manualTitle: L("Manual"),
+            accent: advancedMenuLayout?.controlStyle == .clear ? .labelColor : NSColor(.keepressoBrew)
+        )
         .frame(maxWidth: .infinity)
     }
 

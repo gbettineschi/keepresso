@@ -132,6 +132,7 @@ final class AppModel {
         self.session.endAction = loaded.endAction
         self.session.pauseBelowBatteryPercent = loaded.pauseBelowBatteryPercent
         self.session.pauseWhenHot = loaded.thermalSafety?.stopBrewing ?? false
+        self.session.systemThermalPressure = SystemThermalPressure.publicPressure
         self.session.leases = loaded.automationLeasesEnabled ? leaseEngine : nil
         let hooks = EventHookDispatcher(runner: SystemHookRunner())
         hooks.hooks = loaded.eventHooks
@@ -141,7 +142,7 @@ final class AppModel {
         self.wakeReader = PMSetWakeScheduleReader()
         self.statsHistory = []
         self.awakeStats = .empty
-        self.thermalGuard.config = loaded.thermalSafety
+        self.thermalGuard.config = loaded.thermalSafety?.usingSystemPressure
         GlassClarity.shared.value = Double(loaded.glassClarity) / 100
         self.disk = DiskKeepAliveController()
         self.disk.config = loaded.diskKeepAlive
@@ -171,6 +172,11 @@ final class AppModel {
             self?.refreshTriggerObservations() ?? true
         }
         applyTriggerGate()
+        session.onManualTimerExpired = { [weak self] in
+            guard let self, self.settings.automaticAfterManualTimer,
+                  self.settings.triggersEnabled else { return }
+            self.resumeTriggers()
+        }
         session.triggerDescriber = { [weak self] in
             guard let states = self?.ruleStates() else { return nil }
             let held = states.filter(\.satisfied).map(\.rule.label)
@@ -668,6 +674,14 @@ final class AppModel {
         }
     }
 
+    var automaticAfterManualTimer: Bool {
+        get { settings.automaticAfterManualTimer }
+        set {
+            settings.automaticAfterManualTimer = newValue
+            persist()
+        }
+    }
+
     var endAction: SessionEndAction {
         get { settings.endAction }
         set {
@@ -1106,10 +1120,10 @@ final class AppModel {
     }
 
     var thermalSafety: ThermalSafetyConfig? {
-        get { settings.thermalSafety }
+        get { settings.thermalSafety?.usingSystemPressure }
         set {
-            settings.thermalSafety = newValue
-            thermalGuard.config = effectiveThermalConfig(newValue)
+            settings.thermalSafety = newValue?.usingSystemPressure
+            thermalGuard.config = effectiveThermalConfig(settings.thermalSafety)
             session.pauseWhenHot = newValue?.stopBrewing ?? false
             if newValue != nil { notifier.requestAuthorization() }
             persist()
@@ -1117,7 +1131,7 @@ final class AppModel {
     }
 
     private func effectiveThermalConfig(_ config: ThermalSafetyConfig?) -> ThermalSafetyConfig? {
-        guard var config else { return nil }
+        guard var config = config?.usingSystemPressure else { return nil }
         if config.fanBoostPercent != nil,
            !(machineHasFans && helperInstalled && !helper.daemonOutdated && !helperOperationInFlight) {
             config.fanBoostPercent = nil
@@ -1197,6 +1211,7 @@ final class AppModel {
             case .pauseBrewing, .disarm:
                 break // Session reconciliation and the closed-display sync consume the guard state.
             case .resumeBrewing:
+                guard !session.pausedByCriticalThermal else { break }
                 notifyThermal(
                     title: L("Temperatures recovered"),
                     body: L("The Mac has cooled down. Keepresso is back to normal control."),
@@ -1464,6 +1479,7 @@ final class AppModel {
 
 
     @ObservationIgnored private let widgetSync = WidgetStateSync()
+    @ObservationIgnored private var lastTriggerModeRequestID: UUID?
 
     func syncWidgetState() {
         let endsAt = session.remaining.map {
@@ -1476,11 +1492,33 @@ final class AppModel {
                 triggersEnabled: settings.triggersEnabled,
                 triggersPaused: triggersPaused
             ),
+            lastTriggerModeRequestID: lastTriggerModeRequestID,
+            brewingStartedAt: session.isActive ? session.startedAt : nil,
+            brewingMode: session.brewingMode?.rawValue,
+            returnsToAutomatic: endsAt.map { _ in
+                settings.triggersEnabled && triggersPaused && settings.automaticAfterManualTimer
+                    && session.endAction == .none
+            },
+            lastUserInputAt: session.lastUserInputAt,
             leaseIDs: session.liveLeases.map(\.id).sorted(),
             leasesEnabled: settings.automationLeasesEnabled,
+            thermalState: systemThermalState,
+            thermalGuardActive: session.pausedByThermal
+                || thermalGuard.state.stage == .stopped || fanBoostActivePercent != nil,
+            thermalBrewingPaused: session.pausedByThermal,
             lastWakeRequestId: lastWakeRequestId,
             lastWakeRequestOutcome: lastWakeRequestOutcome
         )
+    }
+
+    private var systemThermalState: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
+        }
     }
 
     func writeWidgetStateStopped() {
@@ -1653,6 +1691,16 @@ final class AppModel {
 
 
     func handle(_ command: URLCommand) {
+        if case .applyTriggerMode(let id) = command {
+            guard settings.triggersEnabled,
+                  let request = TriggerModeRequest.take(
+                    id, expectedPID: ProcessInfo.processInfo.processIdentifier, now: Date()
+                  ) else { return }
+            if request.paused { pauseTriggers(cause: .command) } else { resumeTriggers() }
+            lastTriggerModeRequestID = id
+            syncWidgetState()
+            return
+        }
         if command == .syncLeases {
             processAutomationWakeRequest()
             leaseEngine.invalidateStoreCache()
@@ -1676,7 +1724,7 @@ final class AppModel {
             } else {
                 session.start(mode: settings.defaultMode, cause: .command)
             }
-        case .syncLeases:
+        case .syncLeases, .applyTriggerMode:
             break
         }
     }
@@ -2824,6 +2872,8 @@ final class AppModel {
             )
         case .lift, .restore:
             let restore = action == .restore
+            // A previous safety lift must not restore while Critical cooldown owns the pause.
+            guard !restore || !session.pausedByCriticalThermal else { return }
             if restore, closedDisplay.isEnabled == true {
                 safetyLiftedClosedDisplay = false
                 return

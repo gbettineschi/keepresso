@@ -122,9 +122,15 @@ private struct MenuBarLabelView: View {
 }
 
 @MainActor
+private struct OwnerBuildUpdater: Updating {
+    let canCheckForUpdates = false
+    func checkForUpdates() {}
+}
+
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model: AppModel
-    let updater: any Updating = SparkleUpdater()
+    let updater: any Updating = OwnerBuildUpdater()
     private(set) lazy var statusItemBridge = StatusItemBridge(updater: updater)
 
     override init() {

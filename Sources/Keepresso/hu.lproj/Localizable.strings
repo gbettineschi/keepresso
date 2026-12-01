@@ -947,3 +947,5 @@
 "Password, approval, and setup problems always notify, since they explain something Keepresso needs from you." = "A jelszóval, jóváhagyással és beállítással kapcsolatos problémákról mindig értesítést kap, mert ezek olyasmit magyaráznak el, amire a Keepressónak szüksége van öntől.";
 "Notifications are turned off for Keepresso in System Settings." = "Az értesítések ki vannak kapcsolva a Keepresso számára a Rendszerbeállításokban.";
 "Banner style, sounds, and Focus are managed in System Settings." = "A szalagcím stílusát, a hangokat és a Fókuszt a Rendszerbeállításokban kezelheti.";
+"Return to Automatic when timer ends" = "Visszatérés automatikus módba az időzítő lejártakor";
+"Choose %@ under Automation in Preferences to use this switch." = "A kapcsoló használatához válaszd a(z) „%@” lehetőséget a Beállítások Automatizálás lapján.";

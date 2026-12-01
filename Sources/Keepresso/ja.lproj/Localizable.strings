@@ -947,3 +947,5 @@
 "Password, approval, and setup problems always notify, since they explain something Keepresso needs from you." = "パスワード、承認、設定の問題は常に通知されます。Keepresso があなたに必要としていることを説明するためです。";
 "Notifications are turned off for Keepresso in System Settings." = "Keepresso の通知はシステム設定でオフになっています。";
 "Banner style, sounds, and Focus are managed in System Settings." = "バナーのスタイル、サウンド、集中モードはシステム設定で管理します。";
+"Return to Automatic when timer ends" = "タイマーが切れたら自動モードに戻る";
+"Choose %@ under Automation in Preferences to use this switch." = "このスイッチを使うには、環境設定の「自動化」で「%@」を選択してください。";

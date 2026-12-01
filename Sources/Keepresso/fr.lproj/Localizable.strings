@@ -947,3 +947,5 @@
 "Password, approval, and setup problems always notify, since they explain something Keepresso needs from you." = "Les problèmes de mot de passe, d’approbation et de configuration affichent toujours une notification, car ils expliquent ce dont Keepresso a besoin de votre part.";
 "Notifications are turned off for Keepresso in System Settings." = "Les notifications sont désactivées pour Keepresso dans Réglages Système.";
 "Banner style, sounds, and Focus are managed in System Settings." = "Le style des bannières, les sons et le mode Concentration se gèrent dans Réglages Système.";
+"Return to Automatic when timer ends" = "Revenir au mode automatique à la fin du minuteur";
+"Choose %@ under Automation in Preferences to use this switch." = "Pour utiliser ce bouton, choisissez « %@ » dans Automatisation dans les préférences.";
