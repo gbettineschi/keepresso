@@ -1261,17 +1261,18 @@ struct MenuBarContent: View {
     }
 
 
+    private enum ControlMode: Hashable { case automatic, manual }
+
     private var modeSwitch: some View {
-        KeepAwakeModePicker(
-            manual: Binding(
-                get: { model.triggersPaused },
-                set: { $0 ? model.pauseTriggers() : model.resumeTriggers() }
-            ),
-            title: L("Keep awake mode"),
-            automaticTitle: L("Automatic"),
-            manualTitle: L("Manual"),
-            accent: advancedMenuLayout?.controlStyle == .clear ? .labelColor : NSColor(.keepressoBrew)
-        )
+        Picker("Keep awake mode", selection: Binding(
+            get: { model.triggersPaused ? ControlMode.manual : .automatic },
+            set: { $0 == .manual ? model.pauseTriggers() : model.resumeTriggers() }
+        )) {
+            Text("Automatic").tag(ControlMode.automatic)
+            Text("Manual").tag(ControlMode.manual)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
         .frame(maxWidth: .infinity)
     }
 
